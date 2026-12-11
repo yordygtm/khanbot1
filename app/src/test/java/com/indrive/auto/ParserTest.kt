@@ -26,4 +26,14 @@ class ParserTest {
         val t = listOf("Solicitud de viaje", "A 0,5 km", "B 8,0 km", "Ofrecen $ 5.200")
         assertEquals(Action.CONTRAOFERTA, Parser.analyze(t, cfg).action)
     }
+
+    @Test fun precioDesdeBotonGanaSobreCuerpo() {
+        val t = listOf("Solicitud de viaje", "A 0,5 km", "B 5,0 km")
+        assertEquals(Action.ACEPTAR, Parser.analyze(t, cfg, precioBoton = 3.900).action)
+    }
+
+    @Test fun botonConPrecioLargoEsAceptar() {
+        assertEquals(true, Parser.esAceptar("Aceptar por $3.900"))
+        assertEquals(false, Parser.esAceptar("Aceptar los terminos y condiciones del servicio de inDrive"))
+    }
 }
