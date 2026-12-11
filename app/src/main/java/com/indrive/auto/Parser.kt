@@ -24,11 +24,21 @@ data class Analysis(
 }
 
 object Parser {
-    val ACCEPT_RE = Regex("^(aceptar|accept|tomar|aceptar viaje|aceptar oferta)$", RegexOption.IGNORE_CASE)
-    val OMITIR_RE = Regex("^(omitir|cerrar|skip|declinar|rechazar)$", RegexOption.IGNORE_CASE)
+    private val ACCEPT_RE = Regex("^\\s*(aceptar|tomar|acepto)\\b", RegexOption.IGNORE_CASE)
+    private val OMITIR_RE = Regex("^\\s*(omitir|cerrar|skip|declinar|rechazar)\\b", RegexOption.IGNORE_CASE)
+    private const val MAX_LARGO_BOTON = 40
 
     private val KM_RE = Regex("(\\d{1,3}(?:[.,]\\d)?)\\s*km", RegexOption.IGNORE_CASE)
     private val MONEY_RE = Regex("\\d{1,3}(?:[.\\s]\\d{3})+|\\d{2,6}")
+
+    fun esAceptar(t: String): Boolean =
+        t.length <= MAX_LARGO_BOTON && ACCEPT_RE.containsMatchIn(t)
+
+    fun esOmitir(t: String): Boolean =
+        t.length <= MAX_LARGO_BOTON && OMITIR_RE.containsMatchIn(t)
+
+    fun moneyEn(t: String): Int? =
+        MONEY_RE.find(t)?.value?.filter { c -> c.isDigit() }?.toIntOrNull()
 
     fun km10(texts: List<String>): List<Int> = texts.asSequence()
         .flatMap { t -> KM_RE.findAll(t).map { it.groupValues[1] } }
@@ -36,18 +46,15 @@ object Parser {
         .map { (it * 10).roundToInt() }
         .toList()
 
-    private fun moneyIn(t: String): Int? =
-        MONEY_RE.find(t)?.value?.filter { c -> c.isDigit() }?.toIntOrNull()
-
     fun precio(texts: List<String>): Int? {
         texts.firstOrNull {
             it.contains("ofrec", true) || it.contains("precio", true) || it.contains('$')
-        }?.let { t -> moneyIn(t)?.let { return it } }
+        }?.let { t -> moneyEn(t)?.let { return it } }
         return texts.filterNot { it.contains("km", true) }
-            .mapNotNull { moneyIn(it) }.maxOrNull()
+            .mapNotNull { moneyEn(it) }.maxOrNull()
     }
 
-    fun analyze(texts: List<String>, cfg: Config): Analysis {
+    fun analyze(texts: List<String>, cfg: Config, precioBoton: Int? = null): Analysis {
         if (texts.none { it.contains("Solicitud de viaje", true) }) return Analysis()
 
         val kms = km10(texts)
@@ -55,7 +62,7 @@ object Parser {
 
         val kmA10 = kms[0]
         val kmB10 = kms[1]
-        val precio = precio(texts)
+        val precio = precioBoton ?: precio(texts)
             ?: return Analysis(kmA10 = kmA10, kmB10 = kmB10, detail = "falta precio")
 
         val kmA = kmA10 / 10.0
@@ -66,7 +73,7 @@ object Parser {
 
         fun r(a: Action, motivo: String) = Analysis(
             kmA10, kmB10, precio, sugerido, neto, sugerido, a, motivo,
-            "A=${kmA}km B=${kmB}km ofrecen=$precio sug=$sugerido neto=$neto"
+            "A=${kmA}km B=${kmB}km ofrecen=$precio (${if (precioBoton != null) "boton" else "cuerpo"}) sug=$sugerido neto=$neto"
         )
 
         if (kmA10 == kmB10 && kmA < 0.05) return r(Action.ERROR_DIR, "A y B iguales")
