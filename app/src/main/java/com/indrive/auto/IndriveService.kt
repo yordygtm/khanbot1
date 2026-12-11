@@ -8,20 +8,21 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
+import kotlin.random.Random
 
 class IndriveService : AccessibilityService() {
 
     companion object {
         const val PKG = "sinet.startup.inDriver"
-        private val C_RED = Color.parseColor("#B3261E")
-        private val C_GREEN = Color.parseColor("#1B8E3E")
-        private val C_ORANGE = Color.parseColor("#E65100")
-        private val C_GRAY = Color.parseColor("#616161")
+        private const val BASE_MS = 90L
+        private const val JITTER_MS = 90L
+        private const val BLOQUEO_MS = 900L
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -29,9 +30,15 @@ class IndriveService : AccessibilityService() {
     private lateinit var logger: Logger
     private var pending = false
     private var lastSig: String? = null
-    private var retrySig: String? = null
-    private var retry = 0
+    private var bloqueoHasta = 0L
     private var overlay: TextView? = null
+
+    private class Snapshot {
+        val lines = ArrayList<String>(32)
+        var acceptNode: AccessibilityNodeInfo? = null
+        var omitNode: AccessibilityNodeInfo? = null
+        var completo = false
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -43,161 +50,123 @@ class IndriveService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.packageName?.toString() != PKG) return
-        schedule()
+        if (SystemClock.elapsedRealtime() < bloqueoHasta) return
+        schedule(BASE_MS)
     }
 
-    private fun schedule() {
+    private fun schedule(base: Long) {
         if (pending) return
         pending = true
+        val d = base + Random.nextLong(40, 40 + JITTER_MS)
         handler.postDelayed({
             pending = false
-            try {
-                procesar()
-            } catch (_: Exception) {
-            }
-        }, 500)
+            runCatching { procesar(0) }
+        }, d)
     }
 
-    private fun procesar() {
+    private fun procesar(intento: Int) {
         val root = rootInActiveWindow ?: return
         if (root.packageName?.toString() != PKG) return
-        val lines = ArrayList<String>()
-        collect(root, lines)
 
-        if (lines.none { it.contains("Solicitud de viaje", ignoreCase = true) }) {
+        val s = Snapshot()
+        collect(root, s)
+        if (s.lines.none { it.contains("Solicitud de viaje", true) }) {
             lastSig = null
-            retrySig = null
-            retry = 0
             return
         }
 
-        val an = Parser.analyze(lines, prefs.config())
-        val sig = "${an.kmA10}|${an.kmB10}|${an.precioOf}|${an.action == Action.ERROR_DIR}"
-        if (sig == lastSig) return
+        val an = Parser.analyze(s.lines, prefs.config())
+        val sig = "${an.kmA10}|${an.kmB10}|${an.precioOf}"
 
-        // Lecturas dudosas: reintenta unas veces por si la pantalla aun carga
-        if (an.action == Action.SIN_LECTURA || an.action == Action.MANUAL) {
-            if (sig != retrySig) {
-                retrySig = sig
-                retry = 0
-            }
-            retry++
-            if (retry < 3) {
-                schedule()
-                return
-            }
+        if (!an.listo) {
+            if (intento < 1) { schedule(50); return }
+            if (sig == lastSig) return
         }
+        if (sig == lastSig) return
         lastSig = sig
-        retrySig = null
-        retry = 0
-        ejecutar(an, lines)
+
+        ejecutar(an, s)
     }
 
-    private fun ejecutar(an: Analysis, lines: List<String>) {
-        val auto = prefs.bool("acciones", true)
-        var hecho = false
-        var msg = ""
-        var color = C_GRAY
-        val viaje = if (an.kmB10 >= 0) km10(an.kmB10) else "?"
-        val recogida = if (an.kmA10 >= 0) km10(an.kmA10) else "?"
+    private fun ejecutar(an: Analysis, s: Snapshot) {
         val cfg = prefs.config()
+        var hecho = false
+        var color = Color.parseColor("#616161")
 
         when (an.action) {
-            Action.ERROR_DIR -> {
-                color = C_RED
-                msg = "🚫 ERROR DE DIRECCION\nA y B tienen la misma direccion.\nSin accion automatica: decide tu."
+            Action.ACEPTAR -> {
+                color = Color.parseColor("#1B8E3E")
+                if (cfg.autoAceptar) hecho = s.acceptNode?.let { clickNode(it) } ?: clickAccept()
             }
             Action.OMITIR -> {
-                if (auto && prefs.bool("autoOmitir", true)) {
-                    hecho = clickText { it.equals("Omitir", true) } || clickText { it.equals("Cerrar", true) }
-                }
-                color = C_GRAY
-                msg = "⏭️ ${if (hecho) "OMITIDO" else "Conviene omitir"}: recogida $recogida km (max ${km10(cfg.maxKmA10)})"
-            }
-            Action.ACEPTAR -> {
-                if (auto && prefs.bool("autoAceptar", true)) {
-                    hecho = clickText { Parser.ACCEPT_RE.containsMatchIn(it) }
-                }
-                color = C_GREEN
-                msg = "✅ ${if (hecho) "ACEPTADO AUTOMATICO" else "Conviene aceptar"}\n" +
-                    "Viaje $viaje km | Recogida $recogida km\n" +
-                    "Sugerido: ${an.sugerido} | Ofrecen: ${an.precioOf} (${an.dif}) | Tolerancia: ${cfg.tolerancia}"
+                if (cfg.autoOmitir) hecho = s.omitNode?.let { clickNode(it) } ?: clickText(Parser.OMITIR_RE)
             }
             Action.CONTRAOFERTA -> {
-                val precio = an.clickPrice
-                if (auto && prefs.bool("autoContra", true) && precio != null) {
-                    hecho = clickText { Parser.chipPrice(it) == precio }
-                }
-                color = C_ORANGE
-                msg = "⚠️ ${if (hecho) "CONTRAOFERTA enviada" else "Conviene contraofertar"}: ${an.clickPrice}\n" +
-                    "Sugerido: ${an.sugerido} | Ofrecian: ${an.precioOf} (${an.dif})\n" +
-                    "Viaje $viaje km | Recogida $recogida km"
+                color = Color.parseColor("#E65100")
+                if (cfg.autoContra) an.clickPrice?.let { p -> hecho = clickText { it.filter { c -> c.isDigit() } == p.toString() } }
             }
-            Action.SIN_ACCION_PERDIDA -> {
-                color = C_GRAY
-                msg = "⏭️ SIN ACCION: la perdida seria muy grande\n" +
-                    "Mejor boton: ${an.clickPrice} | Sugerido: ${an.sugerido} | Ofrecian: ${an.precioOf}\n" +
-                    "${an.detail}"
-            }
-            Action.MANUAL -> {
-                color = C_ORANGE
-                msg = "⚠️ Sin botones de precio validos\n" +
-                    "Contraoferta manual: ${an.sugerido} | Ofrecian: ${an.precioOf} (${an.dif})\n" +
-                    "Lei: ${an.chips.joinToString(" ")}"
-            }
-            Action.SIN_LECTURA -> {
-                color = C_RED
-                msg = "❓ No pude leer la solicitud\n${an.detail}"
-            }
+            Action.ERROR_DIR -> color = Color.parseColor("#B3261E")
+            else -> {}
         }
-        logger.add(an, hecho, lines)
-        showOverlay(msg, color)
+
+        if (hecho) bloqueoHasta = SystemClock.elapsedRealtime() + BLOQUEO_MS
+
+        logger.add(an, hecho, s.lines)
+        showOverlay("${an.action}${if (hecho) " [AUTO]" else ""}\n${an.motivo}\n${an.detail}", color)
     }
 
-    // ---------- lectura de nodos ----------
+    // ---------- lectura en una sola pasada ----------
 
     private fun nodeText(n: AccessibilityNodeInfo): String? {
-        val t = n.text?.toString()?.trim()
-        if (!t.isNullOrEmpty()) return t
-        if (n.childCount == 0) {
-            val d = n.contentDescription?.toString()?.trim()
-            if (!d.isNullOrEmpty()) return d
-        }
+        n.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        if (n.childCount == 0)
+            n.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
         return null
     }
 
-    private fun collect(n: AccessibilityNodeInfo?, out: MutableList<String>, depth: Int = 0) {
-        if (n == null || depth > 40) return
-        nodeText(n)?.let { out.add(it) }
-        for (i in 0 until n.childCount) collect(n.getChild(i), out, depth + 1)
-    }
-
-    private fun findNode(n: AccessibilityNodeInfo?, pred: (String) -> Boolean, depth: Int = 0): AccessibilityNodeInfo? {
-        if (n == null || depth > 40) return null
-        val t = nodeText(n)
-        if (t != null && pred(t)) return n
-        for (i in 0 until n.childCount) {
-            val r = findNode(n.getChild(i), pred, depth + 1)
-            if (r != null) return r
+    private fun collect(n: AccessibilityNodeInfo?, s: Snapshot, depth: Int = 0) {
+        if (n == null || depth > 30 || s.completo) return
+        nodeText(n)?.let { t ->
+            s.lines.add(t)
+            if (s.acceptNode == null && Parser.ACCEPT_RE.matches(t)) s.acceptNode = n
+            if (s.omitNode == null && Parser.OMITIR_RE.matches(t)) s.omitNode = n
+            if (s.acceptNode != null && s.lines.size >= 6 &&
+                Parser.km10(s.lines).size >= 2 && Parser.precio(s.lines) != null
+            ) s.completo = true
         }
-        return null
+        for (i in 0 until n.childCount) collect(n.getChild(i), s, depth + 1)
     }
 
     // ---------- clics ----------
 
+    private fun clickAccept(): Boolean {
+        for (h in listOf("accept", "btn_accept", "take", "primary", "confirm")) {
+            rootInActiveWindow?.findAccessibilityNodeInfosByViewId("$PKG:id/$h")
+                ?.firstOrNull()?.let { if (clickNode(it)) return true }
+        }
+        return clickText(Parser.ACCEPT_RE)
+    }
+
     private fun clickText(pred: (String) -> Boolean): Boolean {
         val root = rootInActiveWindow ?: return false
-        val n = findNode(root, pred) ?: return false
-        return clickNode(n)
+        return findNode(root, pred)?.let { clickNode(it) } ?: false
+    }
+
+    private fun findNode(n: AccessibilityNodeInfo?, pred: (String) -> Boolean, depth: Int = 0): AccessibilityNodeInfo? {
+        if (n == null || depth > 30) return null
+        nodeText(n)?.let { if (pred(it)) return n }
+        for (i in 0 until n.childCount) findNode(n.getChild(i), pred, depth + 1)?.let { return it }
+        return null
     }
 
     private fun clickNode(n: AccessibilityNodeInfo): Boolean {
         var cur: AccessibilityNodeInfo? = n
-        var depth = 0
-        while (cur != null && depth < 6) {
-            if (cur.isClickable && cur.isEnabled && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        var d = 0
+        while (cur != null && d < 6) {
+            if (cur.isClickable && cur.isEnabled &&
+                cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
             cur = cur.parent
-            depth++
+            d++
         }
         val r = Rect()
         n.getBoundsInScreen(r)
@@ -206,44 +175,34 @@ class IndriveService : AccessibilityService() {
     }
 
     private fun tap(x: Float, y: Float): Boolean {
-        val path = Path().apply { moveTo(x, y) }
+        val p = Path().apply { moveTo(x, y) }
         val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
-            .build()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, 50)).build()
         return dispatchGesture(g, null, null)
     }
 
-    // ---------- aviso en pantalla ----------
-
     private fun showOverlay(text: String, color: Int) {
         handler.post {
-            try {
+            runCatching {
                 val wm = getSystemService(WINDOW_SERVICE) as WindowManager
                 overlay?.let { runCatching { wm.removeView(it) } }
                 val tv = TextView(this).apply {
                     this.text = text
                     setTextColor(Color.WHITE)
                     setBackgroundColor(color)
-                    setPadding(32, 24, 32, 24)
-                    textSize = 14f
+                    setPadding(28, 20, 28, 20)
+                    textSize = 13f
                 }
-                val lp = WindowManager.LayoutParams(
+                wm.addView(tv, WindowManager.LayoutParams(
                     WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
                     PixelFormat.TRANSLUCENT
-                ).apply {
-                    gravity = Gravity.TOP
-                    y = 220
-                }
-                wm.addView(tv, lp)
+                ).apply { gravity = Gravity.TOP; y = 180 })
                 overlay = tv
-                handler.postDelayed({
-                    runCatching { wm.removeView(tv) }
-                    if (overlay === tv) overlay = null
-                }, 4000)
-            } catch (_: Exception) {
+                handler.postDelayed({ runCatching { wm.removeView(tv) } }, 3500)
             }
         }
     }
