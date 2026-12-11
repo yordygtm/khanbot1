@@ -1,14 +1,22 @@
 package com.indrive.auto
 
+import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
-import android.widget.*
-import androidx.appcompat.app.AppCompatActivity
+import android.text.TextWatcher
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import java.io.File
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : Activity() {
 
     private lateinit var prefs: Prefs
 
@@ -22,7 +30,9 @@ class MainActivity : AppCompatActivity() {
         }
         sc.addView(ll)
 
-        ll.addView(titulo("inDrive Auto v2"))
+        ll.addView(TextView(this).apply {
+            text = "inDrive Auto v2"; textSize = 20f; setPadding(0, 0, 0, 40)
+        })
         ll.addView(Button(this).apply {
             text = "Abrir ajustes de accesibilidad"
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
@@ -36,7 +46,7 @@ class MainActivity : AppCompatActivity() {
         ll.addView(num("Ganancia neta minima", "minNeto", 0, false))
         ll.addView(num("Costo por km", "costoKm", 0.0, true))
         ll.addView(num("Comision %", "comisionPct", 0.0, true))
-        ll.addView(num("Recogida maxima (km)", "maxKmA10", 25, false))
+        ll.addView(num("Recogida maxima x10 (25 = 2,5 km)", "maxKmA10", 25, false))
         ll.addView(num("Ratio minimo precio/recogida", "minRatio", 0.0, true))
         ll.addView(num("Valor por km para sugerir", "valorKm", 750.0, true))
         ll.addView(num("Sugerido minimo", "minSugerido", 2700, false))
@@ -46,21 +56,12 @@ class MainActivity : AppCompatActivity() {
         ll.addView(Button(this).apply {
             text = "Ver ultima lectura"
             setOnClickListener {
-                val f = File(getExternalFilesDir(null), "ultimo.txt")
-                if (f.exists()) alerta(f.readText()) else alerta("Sin lecturas todavia")
+                val f = File(getExternalFilesDir(null) ?: filesDir, "ultimo.txt")
+                alerta(if (f.exists()) f.readText() else "Sin lecturas todavia")
             }
         })
 
-        ll.addView(TextView(this).apply {
-            text = "La recogida maxima se guarda en decimas: 25 = 2,5 km"
-            textSize = 12f
-        })
-
         setContentView(sc)
-    }
-
-    private fun titulo(t: String) = TextView(this).apply {
-        text = t; textSize = 20f; setPadding(0, 0, 0, 40)
     }
 
     private fun sw(label: String, key: String) = CheckBox(this).apply {
@@ -72,10 +73,10 @@ class MainActivity : AppCompatActivity() {
     private fun num(label: String, key: String, def: Any, flotante: Boolean): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 14, 0, 14)
+            setPadding(0, 16, 0, 16)
         }
         row.addView(TextView(this).apply {
-            text = label; textSize = 14f
+            text = label; textSize = 13f
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
         row.addView(EditText(this).apply {
@@ -84,10 +85,10 @@ class MainActivity : AppCompatActivity() {
             else InputType.TYPE_CLASS_NUMBER
             val actual = if (flotante) prefs.d(key, (def as Number).toDouble())
                          else prefs.i(key, def as Int)
-            setText(if (flotante) actual.toString() else actual.toString())
-            layoutParams = LinearLayout.LayoutParams(260, LinearLayout.LayoutParams.WRAP_CONTENT)
-            addTextChangedListener(object : android.text.TextWatcher {
-                override fun afterTextChanged(s: android.text.Editable) {
+            setText(actual.toString())
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.6f)
+            addTextChangedListener(object : TextWatcher {
+                override fun afterTextChanged(s: Editable) {
                     if (flotante) s.toString().toDoubleOrNull()?.let { prefs.putD(key, it) }
                     else s.toString().toIntOrNull()?.let { prefs.putI(key, it) }
                 }
@@ -98,6 +99,6 @@ class MainActivity : AppCompatActivity() {
         return row
     }
 
-    private fun alerta(t: String) = androidx.appcompat.app.AlertDialog.Builder(this)
-        .setMessage(t).setPositiveButton("OK", null).show()
+    private fun alerta(t: String) =
+        AlertDialog.Builder(this).setMessage(t).setPositiveButton("OK", null).show()
 }
