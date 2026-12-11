@@ -1,162 +1,96 @@
 package com.indrive.auto
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
-import android.graphics.Typeface
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
-import android.widget.Button
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.Switch
-import android.widget.TextView
-import android.widget.Toast
-import androidx.core.content.FileProvider
+import android.text.TextWatcher
+import android.widget.*
 import java.io.File
 
 class MainActivity : Activity() {
 
     private lateinit var prefs: Prefs
-    private lateinit var logger: Logger
-    private val edits = LinkedHashMap<String, EditText>()
-    private lateinit var maxKm: EditText
-    private lateinit var status: TextView
-    private lateinit var logView: TextView
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
         prefs = Prefs(this)
-        logger = Logger(this)
-
-        val root = LinearLayout(this).apply {
+        val sc = ScrollView(this)
+        val ll = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(36), dp(16), dp(24))
+            setPadding(40, 60, 40, 60)
         }
-        root.addView(TextView(this).apply {
-            text = "InDrive Auto"
-            textSize = 24f
-            setTypeface(null, Typeface.BOLD)
-        })
-        status = TextView(this).apply {
-            textSize = 15f
-            setPadding(0, dp(8), 0, dp(8))
-        }
-        root.addView(status)
-        root.addView(btn("Abrir ajustes de accesibilidad") {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        sc.addView(ll)
+
+        ll.addView(TextView(this).apply { text = "inDrive Auto v2"; textSize = 20f; setPadding(0, 0, 0, 40) })
+        ll.addView(Button(this).apply {
+            text = "Abrir ajustes de accesibilidad"
+            setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         })
 
-        root.addView(section("Reglas"))
-        addField(root, "precioKm", "Precio por km (CLP)", 750)
-        addField(root, "redondeo", "Redondeo del sugerido (CLP)", 50)
-        addField(root, "minimo", "Precio minimo (CLP)", 2700)
-        addField(root, "tolerancia", "Tolerancia para aceptar (CLP)", 500)
-        addField(root, "tolBoton", "Perdida maxima en contraoferta (CLP)", 800)
-        maxKm = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-            setText(km10(prefs.int("maxKmA10", 25)))
-        }
-        root.addView(lbl("Recogida maxima A (km)"))
-        root.addView(maxKm)
+        ll.addView(sw("Acciones automaticas", "autoAceptar"))
+        ll.addView(sw("Omitir automatico", "autoOmitir"))
+        ll.addView(sw("Contraoferta automatica", "autoContra"))
 
-        root.addView(section("Acciones"))
-        addSwitch(root, "acciones", "Acciones automaticas (apagado = solo avisar y registrar)")
-        addSwitch(root, "autoOmitir", "Omitir si la recogida supera el maximo")
-        addSwitch(root, "autoAceptar", "Aceptar si el precio conviene")
-        addSwitch(root, "autoContra", "Enviar contraoferta")
-        root.addView(btn("Guardar reglas") { guardar() })
+        ll.addView(num("Precio minimo", "minPrecio", 0, false))
+        ll.addView(num("Ganancia neta minima", "minNeto", 0, false))
+        ll.addView(num("Costo por km", "costoKm", 0.0, true))
+        ll.addView(num("Comision %", "comisionPct", 0.0, true))
+        ll.addView(num("Recogida maxima x10 (25 = 2,5 km)", "maxKmA10", 25, false))
+        ll.addView(num("Ratio minimo precio/recogida", "minRatio", 0.0, true))
+        ll.addView(num("Valor por km para sugerir", "valorKm", 750.0, true))
+        ll.addView(num("Sugerido minimo", "minSugerido", 2700, false))
+        ll.addView(num("Tolerancia para aceptar", "tolerancia", 500, false))
+        ll.addView(num("Perdida maxima para contraofertar", "perdidaMax", 800, false))
 
-        root.addView(section("Registro (ultimas 15)"))
-        logView = TextView(this).apply {
-            textSize = 11f
-            typeface = Typeface.MONOSPACE
-        }
-        root.addView(logView)
-        root.addView(btn("Actualizar") { refresh() })
-        root.addView(btn("Compartir CSV") { share(logger.csv, "text/csv") })
-        root.addView(btn("Compartir ultimo volcado de pantalla") { share(logger.dump, "text/plain") })
-        root.addView(btn("Compartir ultimo problema de lectura") { share(logger.problema, "text/plain") })
-        root.addView(btn("Borrar registro") {
-            logger.csv.delete()
-            refresh()
+        ll.addView(Button(this).apply {
+            text = "Ver ultima lectura"
+            setOnClickListener {
+                val f = File(getExternalFilesDir(null) ?: filesDir, "ultimo.txt")
+                alerta(if (f.exists()) f.readText() else "Sin lecturas todavia")
+            }
         })
 
-        setContentView(ScrollView(this).apply { addView(root) })
+        setContentView(sc)
     }
 
-    override fun onResume() {
-        super.onResume()
-        refresh()
+    private fun sw(label: String, key: String) = CheckBox(this).apply {
+        text = label
+        isChecked = prefs.b(key, false)
+        setOnCheckedChangeListener { _, v -> prefs.putB(key, v) }
     }
 
-    private fun btn(t: String, f: () -> Unit) = Button(this).apply {
-        text = t
-        isAllCaps = false
-        setOnClickListener { f() }
-    }
-
-    private fun lbl(t: String) = TextView(this).apply {
-        text = t
-        setPadding(0, dp(10), 0, 0)
-    }
-
-    private fun section(t: String) = TextView(this).apply {
-        text = t
-        textSize = 18f
-        setTypeface(null, Typeface.BOLD)
-        setPadding(0, dp(20), 0, dp(4))
-    }
-
-    private fun addField(root: LinearLayout, key: String, label: String, def: Int) {
-        root.addView(lbl(label))
-        val e = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setText(prefs.int(key, def).toString())
+    private fun num(label: String, key: String, def: Any, flotante: Boolean): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 16, 0, 16)
         }
-        edits[key] = e
-        root.addView(e)
-    }
-
-    private fun addSwitch(root: LinearLayout, key: String, label: String) {
-        root.addView(Switch(this).apply {
-            text = label
-            isChecked = prefs.bool(key, true)
-            setPadding(0, dp(8), 0, dp(8))
-            setOnCheckedChangeListener { _, v -> prefs.putBool(key, v) }
+        row.addView(TextView(this).apply {
+            text = label; textSize = 13f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
+        row.addView(EditText(this).apply {
+            inputType = if (flotante)
+                InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            else InputType.TYPE_CLASS_NUMBER
+            val actual = if (flotante) prefs.d(key, (def as Number).toDouble()) else prefs.i(key, def as Int)
+            setText(actual.toString())
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.6f)
+            addTextChangedListener(object : TextWatcher {
+                override fun afterTextChanged(s: Editable) {
+                    if (flotante) s.toString().toDoubleOrNull()?.let { prefs.putD(key, it) }
+                    else s.toString().toIntOrNull()?.let { prefs.putI(key, it) }
+                }
+                override fun beforeTextChanged(c: CharSequence?, a: Int, b: Int, d: Int) {}
+                override fun onTextChanged(c: CharSequence?, a: Int, b: Int, d: Int) {}
+            })
+        })
+        return row
     }
 
-    private fun guardar() {
-        for ((k, e) in edits) e.text.toString().toIntOrNull()?.let { prefs.putInt(k, it) }
-        prefs.putInt("maxKmA10", Parser.tenths(maxKm.text.toString()))
-        Toast.makeText(this, "Guardado", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun refresh() {
-        val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-            ?.contains(packageName, ignoreCase = true) == true
-        status.text = if (enabled) "✅ Servicio activo" else
-            "⚠️ Servicio desactivado: actívalo en Accesibilidad > InDrive Auto"
-        logView.text = if (logger.csv.exists()) {
-            logger.csv.readLines().takeLast(15).joinToString("\n")
-        } else "Sin registros todavia"
-    }
-
-    private fun share(f: File, mime: String) {
-        if (!f.exists()) {
-            Toast.makeText(this, "Aun no hay datos", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", f)
-        val i = Intent(Intent.ACTION_SEND).apply {
-            type = mime
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        startActivity(Intent.createChooser(i, "Compartir"))
-    }
+    private fun alerta(t: String) =
+        AlertDialog.Builder(this).setMessage(t).setPositiveButton("OK", null).show()
 }
