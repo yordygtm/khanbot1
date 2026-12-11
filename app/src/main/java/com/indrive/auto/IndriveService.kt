@@ -37,6 +37,7 @@ class IndriveService : AccessibilityService() {
         val lines = ArrayList<String>(32)
         var acceptNode: AccessibilityNodeInfo? = null
         var omitNode: AccessibilityNodeInfo? = null
+        var precioBoton: Int? = null
         var completo = false
     }
 
@@ -75,7 +76,7 @@ class IndriveService : AccessibilityService() {
             return
         }
 
-        val an = Parser.analyze(s.lines, prefs.config())
+        val an = Parser.analyze(s.lines, prefs.config(), s.precioBoton)
         val sig = "${an.kmA10}|${an.kmB10}|${an.precioOf}"
 
         if (!an.listo) {
@@ -99,11 +100,13 @@ class IndriveService : AccessibilityService() {
                 if (cfg.autoAceptar) hecho = s.acceptNode?.let { clickNode(it) } ?: clickAccept()
             }
             Action.OMITIR -> {
-                if (cfg.autoOmitir) hecho = s.omitNode?.let { clickNode(it) } ?: clickText(Parser.OMITIR_RE)
+                if (cfg.autoOmitir) hecho = s.omitNode?.let { clickNode(it) } ?: clickText { Parser.esOmitir(it) }
             }
             Action.CONTRAOFERTA -> {
                 color = Color.parseColor("#E65100")
-                if (cfg.autoContra) an.clickPrice?.let { p -> hecho = clickText { it.filter { c -> c.isDigit() } == p.toString() } }
+                if (cfg.autoContra) an.clickPrice?.let { p ->
+                    hecho = clickText { it.filter { c -> c.isDigit() } == p.toString() }
+                }
             }
             Action.ERROR_DIR -> color = Color.parseColor("#B3261E")
             else -> {}
@@ -114,8 +117,6 @@ class IndriveService : AccessibilityService() {
         logger.add(an, hecho, s.lines)
         showOverlay("${an.action}${if (hecho) " [AUTO]" else ""}\n${an.motivo}\n${an.detail}", color)
     }
-
-    // ---------- lectura en una sola pasada ----------
 
     private fun nodeText(n: AccessibilityNodeInfo): String? {
         n.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
@@ -128,23 +129,25 @@ class IndriveService : AccessibilityService() {
         if (n == null || depth > 30 || s.completo) return
         nodeText(n)?.let { t ->
             s.lines.add(t)
-            if (s.acceptNode == null && Parser.ACCEPT_RE.matches(t)) s.acceptNode = n
-            if (s.omitNode == null && Parser.OMITIR_RE.matches(t)) s.omitNode = n
-            if (s.acceptNode != null && s.lines.size >= 6 &&
-                Parser.km10(s.lines).size >= 2 && Parser.precio(s.lines) != null
+            if (Parser.esAceptar(t)) {
+                val p = Parser.moneyEn(t)
+                if (p != null) { s.acceptNode = n; s.precioBoton = p }
+                else if (s.acceptNode == null) s.acceptNode = n
+            }
+            if (s.omitNode == null && Parser.esOmitir(t)) s.omitNode = n
+            if (s.acceptNode != null && s.lines.size >= 6 && Parser.km10(s.lines).size >= 2 &&
+                (s.precioBoton != null || Parser.precio(s.lines) != null)
             ) s.completo = true
         }
         for (i in 0 until n.childCount) collect(n.getChild(i), s, depth + 1)
     }
-
-    // ---------- clics ----------
 
     private fun clickAccept(): Boolean {
         for (h in listOf("accept", "btn_accept", "take", "primary", "confirm")) {
             rootInActiveWindow?.findAccessibilityNodeInfosByViewId("$PKG:id/$h")
                 ?.firstOrNull()?.let { if (clickNode(it)) return true }
         }
-        return clickText(Parser.ACCEPT_RE)
+        return clickText { Parser.esAceptar(it) }
     }
 
     private fun clickText(pred: (String) -> Boolean): Boolean {
