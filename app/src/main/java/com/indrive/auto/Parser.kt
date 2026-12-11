@@ -1,127 +1,83 @@
 package com.indrive.auto
 
-import kotlin.math.abs
+import kotlin.math.roundToInt
 
-enum class Action { ERROR_DIR, OMITIR, ACEPTAR, CONTRAOFERTA, SIN_ACCION_PERDIDA, MANUAL, SIN_LECTURA }
+enum class Action { ACEPTAR, CONTRAOFERTA, OMITIR, SIN_ACCION_PERDIDA, ERROR_DIR, SIN_LECTURA }
 
 data class Config(
-    val precioKm: Int = 750,
-    val redondeo: Int = 50,
-    val minimo: Int = 2700,
-    val tolerancia: Int = 500,
-    val toleranciaBoton: Int = 800,
-    val maxKmA10: Int = 25 // decimas de km: 25 = 2.5 km
+    val minPrecio: Int, val costoKm: Double, val comisionPct: Double,
+    val minNeto: Int, val maxKmA: Double, val minRatio: Double,
+    val valorKm: Double, val minSugerido: Int, val tolerancia: Int,
+    val perdidaMax: Int, val autoAceptar: Boolean,
+    val autoContra: Boolean, val autoOmitir: Boolean
 )
 
 data class Analysis(
-    val action: Action,
-    val kmA10: Int = -1,
-    val kmB10: Int = -1,
-    val precioOf: Int = 0,
-    val sugerido: Int = 0,
-    val dif: Int = 0,
-    val chips: List<Int> = emptyList(),
-    val clickPrice: Int? = null,
-    val detail: String = ""
-)
-
-fun km10(v: Int): String = "${v / 10}.${v % 10}"
+    val kmA10: Int = -1, val kmB10: Int = -1, val precioOf: Int = -1,
+    val sugerido: Int = -1, val neto: Int = 0, val clickPrice: Int? = null,
+    val action: Action = Action.SIN_LECTURA,
+    val motivo: String = "", val detail: String = ""
+) {
+    val kmA get() = kmA10 / 10.0
+    val kmB get() = kmB10 / 10.0
+    val listo get() = kmA10 >= 0 && kmB10 >= 0 && precioOf >= 0
+}
 
 object Parser {
-    private val A_RE = Regex("""[~≈]\s*(\d+(?:[.,]\d+)?)\s*km""", RegexOption.IGNORE_CASE)
-    private val KM_RE = Regex("""(?<![\d.,])(\d+(?:[.,]\d+)?)\s*km\b""", RegexOption.IGNORE_CASE)
-    val ACCEPT_RE = Regex("""(?:Aceptar por|Aceitar por|Accept for)\s*[^\d]{0,5}(\d[\d.,]*)""", RegexOption.IGNORE_CASE)
-    val CHIP_RE = Regex("""^(?:[A-Z]{2,4}|\$)\s?(\d[\d.,]*)$""")
-    private val IGNORAR = listOf("solicitud de viaje", "ofrece tu tarifa", "aceptar", "omitir")
+    val ACCEPT_RE = Regex("^(aceptar|accept|tomar|aceptar viaje|aceptar oferta)$", RegexOption.IGNORE_CASE)
+    val OMITIR_RE = Regex("^(omitir|cerrar|skip|declinar|rechazar)$", RegexOption.IGNORE_CASE)
 
-    /** "1,05" -> 10 (decimas, trunca). */
-    fun tenths(raw: String): Int {
-        val parts = raw.replace(',', '.').split('.')
-        val whole = parts[0].filter { it.isDigit() }.toIntOrNull() ?: 0
-        val dec = parts.getOrNull(1)?.firstOrNull()?.takeIf { it.isDigit() }?.digitToInt() ?: 0
-        return whole * 10 + dec
+    private val KM_RE = Regex("(\\d{1,3}(?:[.,]\\d)?)\\s*km", RegexOption.IGNORE_CASE)
+    private val MONEY_RE = Regex("\\d{1,3}(?:[.\\s]\\d{3})+|\\d{2,6}")
+
+    fun km10(texts: List<String>): List<Int> = texts.asSequence()
+        .flatMap { t -> KM_RE.findAll(t).map { it.groupValues[1] } }
+        .mapNotNull { it.replace(',', '.').toDoubleOrNull() }
+        .map { (it * 10).roundToInt() }
+        .toList()
+
+    private fun moneyIn(t: String): Int? =
+        MONEY_RE.find(t)?.value?.filter { c -> c.isDigit() }?.toIntOrNull()
+
+    fun precio(texts: List<String>): Int? {
+        texts.firstOrNull {
+            it.contains("ofrec", true) || it.contains("precio", true) || it.contains('$')
+        }?.let { t -> moneyIn(t)?.let { return it } }
+        return texts.filterNot { it.contains("km", true) }
+            .mapNotNull { moneyIn(it) }.maxOrNull()
     }
 
-    fun digits(s: String): Int? = s.filter { it.isDigit() }.toIntOrNull()
+    fun analyze(texts: List<String>, cfg: Config): Analysis {
+        if (texts.none { it.contains("Solicitud de viaje", true) }) return Analysis()
 
-    fun chipPrice(line: String): Int? =
-        CHIP_RE.find(line.trim())?.groupValues?.get(1)?.let { digits(it) }
+        val kms = km10(texts)
+        if (kms.size < 2) return Analysis(detail = "faltan distancias")
 
-    /** Misma direccion en A y B: dos lineas consecutivas iguales (>= 8 chars). */
-    fun hasDuplicateAddress(lines: List<String>): Boolean {
-        val c = lines.map { it.trim() }.filter { it.isNotEmpty() && it != "A" && it != "B" }
-        for (i in 0 until c.size - 1) {
-            val t = c[i]
-            if (t.length < 8 || !t.equals(c[i + 1], ignoreCase = true)) continue
-            val low = t.lowercase()
-            if (IGNORAR.any { low.contains(it) }) continue
-            if (CHIP_RE.matches(t) || KM_RE.containsMatchIn(t)) continue
-            return true
-        }
-        return false
-    }
+        val kmA10 = kms[0]
+        val kmB10 = kms[1]
+        val precio = precio(texts)
+            ?: return Analysis(kmA10 = kmA10, kmB10 = kmB10, detail = "falta precio")
 
-    fun analyze(lines: List<String>, cfg: Config): Analysis {
-        val joined = lines.joinToString("\n")
+        val kmA = kmA10 / 10.0
+        val kmB = kmB10 / 10.0
+        val sugerido = maxOf(cfg.minSugerido, ((kmB * cfg.valorKm) / 50).roundToInt() * 50)
+        val neto = (precio - (kmA + kmB) * cfg.costoKm - precio * cfg.comisionPct / 100.0).roundToInt()
+        val dif = precio - sugerido
 
-        // A = km de recogida (el que lleva ~)
-        val aRaw = A_RE.find(joined)?.groupValues?.get(1)
-        val kmA10 = aRaw?.let { tenths(it) } ?: -1
+        fun r(a: Action, motivo: String) = Analysis(
+            kmA10, kmB10, precio, sugerido, neto, sugerido, a, motivo,
+            "A=${kmA}km B=${kmB}km ofrecen=$precio sug=$sugerido neto=$neto"
+        )
 
-        // B = ultimo "X km" tras quitar los de A
-        var kmB10 = -1
-        if (aRaw != null) {
-            val quitarA = Regex("[~≈]?\\s*(?<![\\d.,])(?=\\d)" + Regex.escape(aRaw) + "\\s*km\\b", RegexOption.IGNORE_CASE)
-            val rest = joined.replace(quitarA, "")
-            val bRaw = KM_RE.findAll(rest).lastOrNull()?.groupValues?.get(1) ?: aRaw
-            kmB10 = tenths(bRaw)
-        }
+        if (kmA10 == kmB10 && kmA < 0.05) return r(Action.ERROR_DIR, "A y B iguales")
+        if (kmA > cfg.maxKmA) return r(Action.OMITIR, "recogida ${kmA}km > ${cfg.maxKmA}km")
+        if (cfg.minRatio > 0 && kmA >= 0.3 && precio / kmA < cfg.minRatio)
+            return r(Action.OMITIR, "ratio ${(precio / kmA).roundToInt()} < ${cfg.minRatio}")
+        if (precio < cfg.minPrecio) return r(Action.OMITIR, "precio $precio < ${cfg.minPrecio}")
+        if (neto < cfg.minNeto) return r(Action.OMITIR, "neto $neto < ${cfg.minNeto}")
 
-        // Precio ofrecido = "Aceptar por CLP2,500"
-        val precio = ACCEPT_RE.find(joined)?.groupValues?.get(1)?.let { digits(it) } ?: 0
-
-        if (hasDuplicateAddress(lines)) {
-            return Analysis(Action.ERROR_DIR, kmA10, kmB10, precio, detail = "A y B tienen la misma direccion")
-        }
-        if (aRaw == null) {
-            return Analysis(Action.SIN_LECTURA, kmA10, kmB10, precio, detail = "No encontre los km de recogida (~X km)")
-        }
-        if (kmA10 > cfg.maxKmA10) {
-            return Analysis(Action.OMITIR, kmA10, kmB10, precio,
-                detail = "Recogida ${km10(kmA10)} km > ${km10(cfg.maxKmA10)} km")
-        }
-        if (precio <= 0) {
-            return Analysis(Action.SIN_LECTURA, kmA10, kmB10, precio, detail = "No encontre el precio (Aceptar por ...)")
-        }
-
-        // Precio sugerido
-        val red = if (cfg.redondeo < 1) 1 else cfg.redondeo
-        val total = kmB10.toLong() * cfg.precioKm / 10
-        var sug = (((total + red / 2) / red) * red).toInt()
-        if (sug < cfg.minimo) sug = cfg.minimo
-
-        val dif = precio - sug
-        val difT = if (precio < cfg.minimo) -1_000_000 else dif + cfg.tolerancia
-        if (difT >= 0) {
-            return Analysis(Action.ACEPTAR, kmA10, kmB10, precio, sug, dif,
-                detail = "Ofrecen $precio, sugerido $sug, tolerancia ${cfg.tolerancia}")
-        }
-
-        // Contraoferta: botones de precio
-        val chips = lines.mapNotNull { chipPrice(it) }.distinct()
-        val validos = chips.filter { it > precio && it >= cfg.minimo }
-        if (validos.isEmpty()) {
-            return Analysis(Action.MANUAL, kmA10, kmB10, precio, sug, dif, chips,
-                detail = "Sin botones de precio validos")
-        }
-        val best = validos.minWith(compareBy<Int>({ abs(it - sug) }, { -it })) // empate -> el mas caro
-        val loss = sug - best
-        return if (loss - cfg.toleranciaBoton > 0) {
-            Analysis(Action.SIN_ACCION_PERDIDA, kmA10, kmB10, precio, sug, dif, chips, best,
-                "Perdida $loss > maximo ${cfg.toleranciaBoton}")
-        } else {
-            Analysis(Action.CONTRAOFERTA, kmA10, kmB10, precio, sug, dif, chips, best,
-                "Mejor boton $best, perdida $loss")
-        }
+        if (dif >= -cfg.tolerancia) return r(Action.ACEPTAR, "dentro de tolerancia")
+        if (-dif <= cfg.perdidaMax) return r(Action.CONTRAOFERTA, "contraoferta")
+        return r(Action.SIN_ACCION_PERDIDA, "perdida ${-dif} > ${cfg.perdidaMax}")
     }
 }
